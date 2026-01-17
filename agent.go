@@ -778,6 +778,75 @@ func (a *agent) executeSingleTool(ctx context.Context, toolMap map[string]AgentT
 	return result, false
 }
 
+// toolCallPartToContent converts a ToolCallPart (message part type) to ToolCallContent (content type)
+// for use with executeTools. This is needed because Message.Content contains []MessagePart,
+// where tool calls are stored as ToolCallPart, but executeTools expects []ToolCallContent.
+func toolCallPartToContent(part ToolCallPart) ToolCallContent {
+	return ToolCallContent{
+		ToolCallID:       part.ToolCallID,
+		ToolName:         part.ToolName,
+		Input:            part.Input,
+		ProviderExecuted: part.ProviderExecuted,
+		// Note: ToolCallPart has ProviderOptions, ToolCallContent has ProviderMetadata
+		// Convert ProviderOptions to ProviderMetadata
+		ProviderMetadata: ProviderMetadata(part.ProviderOptions),
+	}
+}
+
+// retryPendingTools retries specific tool calls when resuming from a paused state.
+// It finds tool calls by ID in the message history and re-executes them.
+func (a *agent) retryPendingTools(
+	ctx context.Context,
+	continuation *ContinuationContext,
+	existingMessages []Message,
+	tools []AgentTool,
+	toolResultCallback func(result ToolResultContent) error,
+) ([]ToolResultContent, error) {
+	if continuation == nil || len(continuation.RetryToolCallIDs) == 0 {
+		return nil, nil
+	}
+
+	// Build a set of tool call IDs to retry for O(1) lookup
+	retryIDSet := make(map[string]bool)
+	for _, id := range continuation.RetryToolCallIDs {
+		retryIDSet[id] = true
+	}
+
+	// Find the tool calls to retry from message history
+	// IMPORTANT: Message.Content is []MessagePart, look for ToolCallPart
+	var toolCallsToRetry []ToolCallContent
+	for _, msg := range existingMessages {
+		if msg.Role != MessageRoleAssistant {
+			continue
+		}
+
+		for _, part := range msg.Content {
+			if part.GetType() != ContentTypeToolCall {
+				continue
+			}
+
+			// Type assert to ToolCallPart (not ToolCallContent!)
+			toolCallPart, ok := AsMessagePart[ToolCallPart](part)
+			if !ok {
+				continue
+			}
+
+			if retryIDSet[toolCallPart.ToolCallID] {
+				// Convert ToolCallPart to ToolCallContent for execution
+				toolCallsToRetry = append(toolCallsToRetry, toolCallPartToContent(toolCallPart))
+			}
+		}
+	}
+
+	if len(toolCallsToRetry) == 0 {
+		return nil, fmt.Errorf("no tool calls found matching retry IDs: %v",
+			continuation.RetryToolCallIDs)
+	}
+
+	// Execute the tool calls using existing method
+	return a.executeTools(ctx, tools, toolCallsToRetry, toolResultCallback)
+}
+
 // Stream implements Agent.
 func (a *agent) Stream(ctx context.Context, opts AgentStreamCall) (*AgentResult, error) {
 	// Convert AgentStreamCall to AgentCall for preparation
