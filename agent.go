@@ -425,12 +425,48 @@ func (a *agent) prepareCall(call AgentCall) AgentCall {
 // Generate implements Agent.
 func (a *agent) Generate(ctx context.Context, opts AgentCall) (*AgentResult, error) {
 	opts = a.prepareCall(opts)
-	initialPrompt, err := a.createPrompt(a.settings.systemPrompt, opts.Prompt, opts.Messages, opts.Files...)
-	if err != nil {
-		return nil, err
-	}
+
 	var responseMessages []Message
 	var steps []StepResult
+
+	// Handle continuation: retry pending tools before building prompt
+	if opts.Continuation != nil && opts.Continuation.IsContinuation {
+		toolResults, retryErr := a.retryPendingTools(
+			ctx,
+			opts.Continuation,
+			opts.Messages,
+			a.settings.tools,
+			nil, // No callback in non-streaming mode
+		)
+		if retryErr != nil {
+			return nil, fmt.Errorf("failed to retry pending tools: %w", retryErr)
+		}
+
+		// Convert tool results to messages using existing toResponseMessages()
+		if len(toolResults) > 0 {
+			toolResultContents := make([]Content, len(toolResults))
+			for i, r := range toolResults {
+				toolResultContents[i] = r
+			}
+			responseMessages = append(responseMessages, toResponseMessages(toolResultContents)...)
+		}
+	}
+
+	// Handle createPrompt for continuation case
+	var initialPrompt Prompt
+	var err error
+	if opts.Continuation != nil && opts.Continuation.IsContinuation && opts.Prompt == "" {
+		// For continuations without new prompt, build prompt from existing messages
+		if a.settings.systemPrompt != "" {
+			initialPrompt = append(initialPrompt, NewSystemMessage(a.settings.systemPrompt))
+		}
+		initialPrompt = append(initialPrompt, opts.Messages...)
+	} else {
+		initialPrompt, err = a.createPrompt(a.settings.systemPrompt, opts.Prompt, opts.Messages, opts.Files...)
+		if err != nil {
+			return nil, err
+		}
+	}
 
 	for {
 		stepInputMessages := append(initialPrompt, responseMessages...)
