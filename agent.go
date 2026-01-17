@@ -23,6 +23,23 @@ type stepExecutionResult struct {
 	ShouldContinue bool
 }
 
+// ContinuationContext provides context for resuming an agent from a paused/interrupted state.
+type ContinuationContext struct {
+	// IsContinuation indicates this is a continuation, not a fresh start
+	IsContinuation bool
+
+	// ResumeFromStep is the step number to resume from (0-indexed)
+	// If -1, continue from the last step
+	ResumeFromStep int
+
+	// RetryToolCallIDs contains tool call IDs that need to be retried
+	// Typically used after permission approval
+	RetryToolCallIDs []string
+
+	// Reason for continuation (e.g., "permission_approved", "error_recovered")
+	Reason string
+}
+
 // StopCondition defines a function that determines when an agent should stop executing.
 type StopCondition = func(steps []StepResult) bool
 
@@ -169,6 +186,28 @@ type AgentCall struct {
 	StopWhen       []StopCondition
 	PrepareStep    PrepareStepFunction
 	RepairToolCall RepairToolCallFunction
+
+	// Continuation context (optional)
+	// If set, indicates the agent should resume from a previous state
+	Continuation *ContinuationContext
+}
+
+// IsContinuation returns true if this call is a continuation of a previous execution.
+func (c *AgentCall) IsContinuation() bool {
+	return c.Continuation != nil && c.Continuation.IsContinuation
+}
+
+// ShouldRetryToolCall returns true if the specified tool call should be retried.
+func (c *AgentCall) ShouldRetryToolCall(toolCallID string) bool {
+	if c.Continuation == nil {
+		return false
+	}
+	for _, id := range c.Continuation.RetryToolCallIDs {
+		if id == toolCallID {
+			return true
+		}
+	}
+	return false
 }
 
 // Agent-level callbacks.
@@ -261,6 +300,10 @@ type AgentStreamCall struct {
 	PrepareStep    PrepareStepFunction
 	RepairToolCall RepairToolCallFunction
 
+	// Continuation context (optional)
+	// If set, indicates the agent should resume from a previous state
+	Continuation *ContinuationContext
+
 	// Agent-level callbacks
 	OnAgentStart  OnAgentStartFunc  // Called when agent starts
 	OnAgentFinish OnAgentFinishFunc // Called when agent finishes
@@ -285,6 +328,24 @@ type AgentStreamCall struct {
 	OnToolResult     OnToolResultFunc     // Called when tool execution completes
 	OnSource         OnSourceFunc         // Called for source references
 	OnStreamFinish   OnStreamFinishFunc   // Called when stream finishes
+}
+
+// IsContinuation returns true if this call is a continuation of a previous execution.
+func (c *AgentStreamCall) IsContinuation() bool {
+	return c.Continuation != nil && c.Continuation.IsContinuation
+}
+
+// ShouldRetryToolCall returns true if the specified tool call should be retried.
+func (c *AgentStreamCall) ShouldRetryToolCall(toolCallID string) bool {
+	if c.Continuation == nil {
+		return false
+	}
+	for _, id := range c.Continuation.RetryToolCallIDs {
+		if id == toolCallID {
+			return true
+		}
+	}
+	return false
 }
 
 // AgentResult represents the result of an agent execution.
@@ -737,6 +798,7 @@ func (a *agent) Stream(ctx context.Context, opts AgentStreamCall) (*AgentResult,
 		StopWhen:         opts.StopWhen,
 		PrepareStep:      opts.PrepareStep,
 		RepairToolCall:   opts.RepairToolCall,
+		Continuation:     opts.Continuation,
 	}
 
 	call = a.prepareCall(call)
