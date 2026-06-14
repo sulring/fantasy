@@ -11,8 +11,9 @@ import (
 	"charm.land/fantasy/providers/anthropic"
 	"charm.land/fantasy/providers/google"
 	"charm.land/fantasy/providers/openai"
-	openaisdk "github.com/openai/openai-go/v2"
-	"github.com/openai/openai-go/v2/packages/param"
+	openaisdk "github.com/charmbracelet/openai-go"
+	"github.com/charmbracelet/openai-go/packages/param"
+	xstrings "github.com/charmbracelet/x/exp/strings"
 )
 
 const reasoningStartedCtx = "reasoning_started"
@@ -188,6 +189,7 @@ type currentReasoningState struct {
 	metadata       *openai.ResponsesReasoningMetadata
 	googleMetadata *google.ReasoningMetadata
 	googleText     string
+	format         string
 }
 
 func extractReasoningContext(ctx map[string]any) *currentReasoningState {
@@ -291,9 +293,10 @@ func languageModelStreamExtra(chunk openaisdk.ChatCompletionChunk, yield func(fa
 			}
 		}
 
+		currentState.format = detail.Format
 		ctx[reasoningStartedCtx] = currentState
 		delta := detail.Summary
-		if strings.HasPrefix(detail.Format, "google-gemini") {
+		if xstrings.ContainsAnyOf(detail.Format, "google-gemini", "anthropic-claude") {
 			delta = detail.Text
 		}
 		return ctx, yield(fantasy.StreamPart{
@@ -304,6 +307,10 @@ func languageModelStreamExtra(chunk openaisdk.ChatCompletionChunk, yield func(fa
 		})
 	}
 	if len(reasoningData.ReasoningDetails) == 0 {
+		// Anthropic sends the signature after tool_calls, so don't end reasoning early
+		if strings.HasPrefix(currentState.format, "anthropic-claude") {
+			return ctx, true
+		}
 		// this means its a model different from openai/anthropic that ended reasoning
 		if choice.Delta.Content != "" || len(choice.Delta.ToolCalls) > 0 {
 			ctx[reasoningStartedCtx] = nil
@@ -439,10 +446,13 @@ func languageModelUsage(response openaisdk.ChatCompletion) (fantasy.Usage, fanta
 		Usage:    openrouterUsage,
 	}
 
+	// OpenRouter reports prompt_tokens INCLUDING cached tokens. Subtract to avoid double-counting.
+	inputTokens := max(usage.PromptTokens-promptTokenDetails.CachedTokens, 0)
+
 	return fantasy.Usage{
-		InputTokens:     usage.PromptTokens,
+		InputTokens:     inputTokens,
 		OutputTokens:    usage.CompletionTokens,
-		TotalTokens:     usage.TotalTokens,
+		TotalTokens:     inputTokens + usage.CompletionTokens + promptTokenDetails.CachedTokens,
 		ReasoningTokens: completionTokenDetails.ReasoningTokens,
 		CacheReadTokens: promptTokenDetails.CachedTokens,
 	}, providerMetadata
@@ -474,10 +484,14 @@ func languageModelStreamUsage(chunk openaisdk.ChatCompletionChunk, _ map[string]
 	// we do this here because the acc does not add prompt details
 	completionTokenDetails := usage.CompletionTokensDetails
 	promptTokenDetails := usage.PromptTokensDetails
+
+	// OpenRouter reports prompt_tokens INCLUDING cached tokens. Subtract to avoid double-counting.
+	inputTokens := max(usage.PromptTokens-promptTokenDetails.CachedTokens, 0)
+
 	aiUsage := fantasy.Usage{
-		InputTokens:     usage.PromptTokens,
+		InputTokens:     inputTokens,
 		OutputTokens:    usage.CompletionTokens,
-		TotalTokens:     usage.TotalTokens,
+		TotalTokens:     inputTokens + usage.CompletionTokens + promptTokenDetails.CachedTokens,
 		ReasoningTokens: completionTokenDetails.ReasoningTokens,
 		CacheReadTokens: promptTokenDetails.CachedTokens,
 	}
@@ -841,12 +855,14 @@ func languageModelToPrompt(prompt fantasy.Prompt, _, model string) ([]openaisdk.
 								Index:   inx,
 							})
 						}
-						reasoningDetails = append(reasoningDetails, ReasoningDetail{
-							Type:   "reasoning.encrypted",
-							Format: "openai-responses-v1",
-							Data:   *metadata.EncryptedContent,
-							ID:     metadata.ItemID,
-						})
+						if metadata.EncryptedContent != nil {
+							reasoningDetails = append(reasoningDetails, ReasoningDetail{
+								Type:   "reasoning.encrypted",
+								Format: "openai-responses-v1",
+								Data:   *metadata.EncryptedContent,
+								ID:     metadata.ItemID,
+							})
+						}
 						data, _ := json.Marshal(reasoningDetails)
 						reasoningDetailsMap := []map[string]any{}
 						_ = json.Unmarshal(data, &reasoningDetailsMap)
@@ -877,12 +893,14 @@ func languageModelToPrompt(prompt fantasy.Prompt, _, model string) ([]openaisdk.
 								Index:   inx,
 							})
 						}
-						reasoningDetails = append(reasoningDetails, ReasoningDetail{
-							Type:   "reasoning.encrypted",
-							Format: "xai-responses-v1",
-							Data:   *metadata.EncryptedContent,
-							ID:     metadata.ItemID,
-						})
+						if metadata.EncryptedContent != nil {
+							reasoningDetails = append(reasoningDetails, ReasoningDetail{
+								Type:   "reasoning.encrypted",
+								Format: "xai-responses-v1",
+								Data:   *metadata.EncryptedContent,
+								ID:     metadata.ItemID,
+							})
+						}
 						data, _ := json.Marshal(reasoningDetails)
 						reasoningDetailsMap := []map[string]any{}
 						_ = json.Unmarshal(data, &reasoningDetailsMap)

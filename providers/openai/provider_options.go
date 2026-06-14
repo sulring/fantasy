@@ -5,13 +5,15 @@ import (
 	"encoding/json"
 
 	"charm.land/fantasy"
-	"github.com/openai/openai-go/v2"
+	"github.com/charmbracelet/openai-go"
 )
 
 // ReasoningEffort represents the reasoning effort level for OpenAI models.
 type ReasoningEffort string
 
 const (
+	// ReasoningEffortNone represents ReasoningEffortNone reasoning effort.
+	ReasoningEffortNone ReasoningEffort = "none"
 	// ReasoningEffortMinimal represents minimal reasoning effort.
 	ReasoningEffortMinimal ReasoningEffort = "minimal"
 	// ReasoningEffortLow represents low reasoning effort.
@@ -20,6 +22,8 @@ const (
 	ReasoningEffortMedium ReasoningEffort = "medium"
 	// ReasoningEffortHigh represents high reasoning effort.
 	ReasoningEffortHigh ReasoningEffort = "high"
+	// ReasoningEffortXHigh represents extra-high reasoning effort.
+	ReasoningEffortXHigh ReasoningEffort = "xhigh"
 )
 
 // Global type identifiers for OpenAI-specific provider data.
@@ -146,8 +150,10 @@ func (o *ProviderFileOptions) UnmarshalJSON(data []byte) error {
 }
 
 // ReasoningEffortOption creates a pointer to a ReasoningEffort value.
+//
+//go:fix inline
 func ReasoningEffortOption(e ReasoningEffort) *ReasoningEffort {
-	return &e
+	return new(e)
 }
 
 // NewProviderOptions creates new provider options for OpenAI.
